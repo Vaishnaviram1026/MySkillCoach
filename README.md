@@ -225,9 +225,10 @@ MySkillCoach/
 ├── uploads/
 ├── instance/
 ├── .SkillCoach/
-│
-├── MySkillCoach.pdf
-├── PROJECT_SCOPE.pdf
+|
+│── docs/
+|     ├── MySkillCoach.pdf
+|     ├── PROJECT_SCOPE.pdf
 ├── .env.example
 ├── .gitignore
 ├── README.md
