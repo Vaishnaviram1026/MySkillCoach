@@ -180,38 +180,50 @@ def suggest_skill_level(skill, resume_text):
     return 'Beginner'
 
 
-def fetch_jsearch_descriptions(job_title, num=5):
-    """Try RapidAPI format first, then direct JSearch API format."""
-    params = {'query': f'{job_title} jobs', 'num_pages': '1', 'date_posted': 'month',
-              'country': 'us', 'language': 'en'}
+def fetch_jsearch_descriptions(job_title, num=10):
+    """Fetch live job postings from OpenWeb Ninja."""
 
-    # Try RapidAPI format
+    url = "https://api.openwebninja.com/jsearch/search-v2"
+
+    headers = {
+        "x-api-key": JSEARCH_API_KEY
+    }
+
+    params = {
+        "query": f"{job_title} jobs in United States",
+        "num_pages": 1,
+        "date_posted": "month",
+        "country": "us",
+        "language": "en"
+    }
+
     try:
-        headers = {'X-RapidAPI-Key': JSEARCH_API_KEY,
-                   'X-RapidAPI-Host': 'jsearch.p.rapidapi.com'}
-        resp = requests.get('https://jsearch.p.rapidapi.com/search',
-                            headers=headers, params=params, timeout=10)
+        resp = requests.get(
+            url,
+            headers=headers,
+            params=params,
+            timeout=60
+        )
+
+        print(f"[JSearch] Status: {resp.status_code}")
+
+        if resp.status_code != 200:
+            print(f"[JSearch] Error: {resp.text[:1000]}")
+
         resp.raise_for_status()
-        data = resp.json().get('data', [])
-        if data:
-            return _extract_descriptions(data[:num])
+
+        data = resp.json().get("data", [])
+
+        if isinstance(data, dict):
+            data = data.get("jobs", [])
+
+        print(f"[JSearch] Jobs retrieved: {len(data)}")
+
+        return _extract_descriptions(data[:num])
+
     except Exception as e:
-        print(f'[JSearch RapidAPI] {e}')
-
-    # Try direct JSearch API format (ak_... keys)
-    try:
-        headers = {'Authorization': f'Bearer {JSEARCH_API_KEY}'}
-        resp = requests.get('https://api.jsearch.io/search',
-                            headers=headers, params=params, timeout=10)
-        resp.raise_for_status()
-        data = resp.json().get('data', [])
-        if data:
-            return _extract_descriptions(data[:num])
-    except Exception as e:
-        print(f'[JSearch Direct] {e}')
-
-    return []
-
+        print(f"[JSearch Error] {e}")
+        return []
 
 def _extract_descriptions(jobs):
     descriptions = []
@@ -248,17 +260,41 @@ def get_required_skills(job_title):
 
     job_descriptions = []
     if JSEARCH_API_KEY:
+        job_descriptions = []
+
+    if JSEARCH_API_KEY:
         job_descriptions = fetch_jsearch_descriptions(job_title)
+
+    print("\n===== SKILL GENERATION DEBUG =====")
+    print(f"Career goal: {job_title}")
+    print(f"JSearch configured: {bool(JSEARCH_API_KEY)}")
+    print(f"Job descriptions fetched: {len(job_descriptions)}")
+
+    if job_descriptions:
+        print("Source: Live JSearch job postings")
+    else:
+        print("Source: AI fallback")
+
+    print("==================================\n")
 
     if job_descriptions:
         combined = '\n\n---\n\n'.join(job_descriptions)
         prompt = (
-            f'Below are real job descriptions for {job_title} roles.\n\n{combined[:6000]}\n\n'
-            f'Extract the TOP 10 most frequently required technical and data visualization skills '
-            f'specifically for a {job_title}. '
+            f'Below are real job descriptions for {job_title} roles.\n\n{combined}\n\n'
+            f'Analyze all the provided job descriptions for {job_title}. '
+            'Identify technical and data visualization skills '
+            'explicitly mentioned in the job descriptions. '
+            'Rank skills by the number of distinct job postings '
+            'in which they appear. '
+            'Prioritize frequently required skills over optional skills. '
+            'Do not invent skills that are absent from the job descriptions. '
+            'Determine required proficiency based on employer expectations. '
+            'Return the top 10 most relevant skills. '
             'NO soft skills. Only tools, technologies, languages, platforms, BI/visualization tools. '
             'Normalize names ("MS Excel"→"Excel"). No duplicates. '
-            'Return ONLY a valid JSON array of exactly 10 unique items. '
+            'Return ONLY a valid JSON object with a key named "skills", '
+            'containing an array of exactly 10 unique skill items. '
+            'You MUST return exactly 10 skills, no fewer and no more. '
             'Each element: "skill" (string), "level" (Beginner|Intermediate|Advanced), '
             '"category" (Technical|Visualization). No markdown, no explanation.'
         )
@@ -267,27 +303,53 @@ def get_required_skills(job_title):
         hint_line = f'Key tools commonly seen for this role: {hint}. ' if hint else ''
         prompt = (
             f'List the top 10 technical and data visualization skills most commonly required '
-            f'for a "{job_title}" role in 2025 job postings. '
+            f'for a "{job_title}" role based on your available knowledge. '
             f'{hint_line}'
             f'These skills must be SPECIFIC to a {job_title} — do NOT return generic skills '
             f'that would appear for any role. '
             'NO soft skills. Only tools, technologies, languages, platforms, BI/visualization tools. '
             'No duplicates. '
-            'Return ONLY a valid JSON array of exactly 10 unique items. '
+            'Return ONLY a valid JSON object with a key named "skills", '
+            'containing an array of exactly 10 unique skill items. '
+            'You MUST return exactly 10 skills, no fewer and no more. '
             'Each element: "skill" (string), "level" (Beginner|Intermediate|Advanced), '
             '"category" (Technical|Visualization). No markdown, no explanation.'
         )
+    try:
+        response = client.chat.completions.create(
+            model='openai/gpt-oss-120b',
+            messages=[
+                {'role': 'user', 'content': prompt}
+            ],
+            temperature=0.2,
+            max_completion_tokens=8192,
+            response_format={"type": "json_object"},
+        )
 
-    response = client.chat.completions.create(
-        model='llama-3.3-70b-versatile',
-        messages=[{'role': 'user', 'content': prompt}],
-        temperature=0.4,
-    )
-    raw = response.choices[0].message.content.strip()
-    raw = re.sub(r'^```[a-z]*\n?', '', raw)
-    raw = re.sub(r'\n?```$',       '', raw)
-    return json.loads(raw)
+        raw = (response.choices[0].message.content or "").strip()
 
+        print("[Groq] Response length:", len(raw))
+        print("[Groq] Finish reason:", response.choices[0].finish_reason)
+        print("[Groq] Response preview:", repr(raw[:500]))
+
+        if not raw:
+            raise ValueError("Empty AI response")
+
+        result = json.loads(raw)
+        skills = result.get("skills", [])
+
+        if not isinstance(skills, list) or not skills:
+            raise ValueError("No valid skills returned")
+
+        print(f"[Groq] Skills generated: {len(skills)}")
+
+        return skills
+
+    except Exception as e:
+        print(f"[Groq Skill Generation Error] {e}")
+        raise ValueError(
+            "Unable to generate required skills. Please try again."
+        ) from e
 
 def get_ai_gap_analysis(career_goal, skill_levels, required_skills):
     if not GROQ_API_KEY:
@@ -328,15 +390,33 @@ Return ONLY a valid JSON object with these exact keys:
 
 Only include gap skills in "resources". Free platforms: YouTube, freeCodeCamp, Coursera (audit), Khan Academy, official docs, roadmap.sh, W3Schools.
 No markdown — only valid JSON."""
-    response = client.chat.completions.create(
-        model='llama-3.3-70b-versatile',
-        messages=[{'role': 'user', 'content': prompt}],
-        temperature=0.3,
-    )
-    raw = response.choices[0].message.content.strip()
-    raw = re.sub(r'^```[a-z]*\n?', '', raw)
-    raw = re.sub(r'\n?```$',       '', raw)
-    return json.loads(raw)
+    try:
+        response = client.chat.completions.create(
+            model='openai/gpt-oss-120b',
+            messages=[
+                {'role': 'user', 'content': prompt}
+            ],
+            temperature=0.3,
+            max_completion_tokens=8192,
+            response_format={"type": "json_object"},
+        )
+
+        raw = response.choices[0].message.content or ""
+
+        result = json.loads(raw)
+
+        if not isinstance(result, dict):
+            raise ValueError("Expected a JSON object")
+
+        return result
+
+    except Exception as e:
+        print(f"[Groq Analysis Error] {e}")
+        flash(
+            "AI recommendations are temporarily unavailable.",
+            "error"
+        )
+        return None
 
 
 def gap_status(your_level_str, required_level_str):
